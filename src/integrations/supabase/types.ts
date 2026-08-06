@@ -14,7 +14,59 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      categories: {
+        Row: {
+          category_name: string
+          created_at: string
+          id: string
+          questions_to_display: number
+        }
+        Insert: {
+          category_name: string
+          created_at?: string
+          id?: string
+          questions_to_display?: number
+        }
+        Update: {
+          category_name?: string
+          created_at?: string
+          id?: string
+          questions_to_display?: number
+        }
+        Relationships: []
+      }
+      questions: {
+        Row: {
+          answer_text: string
+          category_id: string
+          created_at: string
+          id: string
+          question_text: string
+        }
+        Insert: {
+          answer_text: string
+          category_id: string
+          created_at?: string
+          id?: string
+          question_text: string
+        }
+        Update: {
+          answer_text?: string
+          category_id?: string
+          created_at?: string
+          id?: string
+          question_text?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "questions_category_id_fkey"
+            columns: ["category_id"]
+            isOneToOne: false
+            referencedRelation: "categories"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
