@@ -97,3 +97,73 @@ export const deleteQuestion = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     return { ok: true };
   });
+
+export const bulkImport = createServerFn({ method: "POST" })
+  .inputValidator((data) =>
+    z
+      .object({
+        token: z.string(),
+        rows: z
+          .array(
+            z.object({
+              question: z.string().min(1),
+              answer: z.string().min(1),
+              category: z.string().min(1),
+            }),
+          )
+          .min(1)
+          .max(5000),
+        newCategories: z.array(
+          z.object({ name: z.string().min(1), questions_to_display: z.number().int().positive() }),
+        ),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { assertAdmin } = await import("./admin.server");
+    await assertAdmin(data.token);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: existing, error: catErr } = await supabaseAdmin
+      .from("categories")
+      .select("id, category_name");
+    if (catErr) throw new Error(catErr.message);
+
+    const byName = new Map<string, string>();
+    (existing ?? []).forEach((c) => byName.set(c.category_name.trim().toLowerCase(), c.id));
+
+    const toCreate = data.newCategories.filter((c) => !byName.has(c.name.trim().toLowerCase()));
+    if (toCreate.length) {
+      const { data: created, error } = await supabaseAdmin
+        .from("categories")
+        .insert(
+          toCreate.map((c) => ({
+            category_name: c.name.trim(),
+            questions_to_display: c.questions_to_display,
+          })),
+        )
+        .select("id, category_name");
+      if (error) throw new Error(error.message);
+      (created ?? []).forEach((c) => byName.set(c.category_name.trim().toLowerCase(), c.id));
+    }
+
+    const rows = data.rows
+      .map((r) => {
+        const categoryId = byName.get(r.category.trim().toLowerCase());
+        if (!categoryId) return null;
+        return {
+          question_text: r.question.trim(),
+          answer_text: r.answer.trim(),
+          category_id: categoryId,
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+
+    if (rows.length) {
+      const { error } = await supabaseAdmin.from("questions").insert(rows);
+      if (error) throw new Error(error.message);
+    }
+
+    return { inserted: rows.length, skipped: data.rows.length - rows.length, created: toCreate.length };
+  });
+

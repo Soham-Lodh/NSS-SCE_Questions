@@ -12,6 +12,7 @@ import {
   saveCategory,
   saveQuestion,
 } from "@/lib/admin.functions";
+import { ImportDialog } from "@/components/ImportDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -535,9 +536,17 @@ function QuestionsTab({
             ))}
           </SelectContent>
         </Select>
-        <Button onClick={openNew} disabled={categories.length === 0}>
-          <Plus className="mr-2 size-4" /> Add New Question
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <ImportDialog
+            token={token}
+            existingCategories={categories.map((c) => c.category_name)}
+            reload={reload}
+          />
+          <Button onClick={openNew} disabled={categories.length === 0}>
+            <Plus className="mr-2 size-4" /> Add New Question
+          </Button>
+        </div>
+
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card">
