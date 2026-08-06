@@ -22,6 +22,15 @@ export const adminVerify = createServerFn({ method: "POST" })
     return { valid: await isValidAdminToken(data.token) };
   });
 
+export const loadAdminData = createServerFn({ method: "POST" })
+  .inputValidator((data) => tokenSchema.parse(data))
+  .handler(async ({ data }) => {
+    const { assertAdmin } = await import("./admin.server");
+    await assertAdmin(data.token);
+    const { listAdminData } = await import("@/backend/content.server");
+    return listAdminData();
+  });
+
 export const saveCategory = createServerFn({ method: "POST" })
   .inputValidator((data) =>
     z
@@ -36,16 +45,12 @@ export const saveCategory = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const row = {
+    const { saveCategoryRecord } = await import("@/backend/content.server");
+    return saveCategoryRecord({
+      id: data.id,
       category_name: data.category_name,
       questions_to_display: data.questions_to_display,
-    };
-    const { error } = data.id
-      ? await supabaseAdmin.from("categories").update(row).eq("id", data.id)
-      : await supabaseAdmin.from("categories").insert(row);
-    if (error) throw new Error(error.message);
-    return { ok: true };
+    });
   });
 
 export const deleteCategory = createServerFn({ method: "POST" })
@@ -53,10 +58,8 @@ export const deleteCategory = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { error } = await supabaseAdmin.from("categories").delete().eq("id", data.id);
-    if (error) throw new Error(error.message);
-    return { ok: true };
+    const { deleteCategoryRecord } = await import("@/backend/content.server");
+    return deleteCategoryRecord(data.id);
   });
 
 export const saveQuestion = createServerFn({ method: "POST" })
@@ -74,17 +77,13 @@ export const saveQuestion = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const row = {
+    const { saveQuestionRecord } = await import("@/backend/content.server");
+    return saveQuestionRecord({
+      id: data.id,
       question_text: data.question_text,
       answer_text: data.answer_text,
       category_id: data.category_id,
-    };
-    const { error } = data.id
-      ? await supabaseAdmin.from("questions").update(row).eq("id", data.id)
-      : await supabaseAdmin.from("questions").insert(row);
-    if (error) throw new Error(error.message);
-    return { ok: true };
+    });
   });
 
 export const deleteQuestion = createServerFn({ method: "POST" })
@@ -92,10 +91,8 @@ export const deleteQuestion = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { error } = await supabaseAdmin.from("questions").delete().eq("id", data.id);
-    if (error) throw new Error(error.message);
-    return { ok: true };
+    const { deleteQuestionRecord } = await import("@/backend/content.server");
+    return deleteQuestionRecord(data.id);
   });
 
 export const deleteAll = createServerFn({ method: "POST" })
@@ -105,18 +102,13 @@ export const deleteAll = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const qErr = (
-      await supabaseAdmin.from("questions").delete().not("id", "is", null)
-    ).error;
-    if (qErr) throw new Error(qErr.message);
+    const { deleteAllContentRecord, deleteAllQuestionsRecord } = await import(
+      "@/backend/content.server"
+    );
     if (data.scope === "everything") {
-      const cErr = (
-        await supabaseAdmin.from("categories").delete().not("id", "is", null)
-      ).error;
-      if (cErr) throw new Error(cErr.message);
+      return deleteAllContentRecord();
     }
-    return { ok: true };
+    return deleteAllQuestionsRecord();
   });
 
 export const bulkImport = createServerFn({ method: "POST" })
@@ -143,48 +135,10 @@ export const bulkImport = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { assertAdmin } = await import("./admin.server");
     await assertAdmin(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-    const { data: existing, error: catErr } = await supabaseAdmin
-      .from("categories")
-      .select("id, category_name");
-    if (catErr) throw new Error(catErr.message);
-
-    const byName = new Map<string, string>();
-    (existing ?? []).forEach((c) => byName.set(c.category_name.trim().toLowerCase(), c.id));
-
-    const toCreate = data.newCategories.filter((c) => !byName.has(c.name.trim().toLowerCase()));
-    if (toCreate.length) {
-      const { data: created, error } = await supabaseAdmin
-        .from("categories")
-        .insert(
-          toCreate.map((c) => ({
-            category_name: c.name.trim(),
-            questions_to_display: c.questions_to_display,
-          })),
-        )
-        .select("id, category_name");
-      if (error) throw new Error(error.message);
-      (created ?? []).forEach((c) => byName.set(c.category_name.trim().toLowerCase(), c.id));
-    }
-
-    const rows = data.rows
-      .map((r) => {
-        const categoryId = byName.get(r.category.trim().toLowerCase());
-        if (!categoryId) return null;
-        return {
-          question_text: r.question.trim(),
-          answer_text: r.answer.trim(),
-          category_id: categoryId,
-        };
-      })
-      .filter((r): r is NonNullable<typeof r> => r !== null);
-
-    if (rows.length) {
-      const { error } = await supabaseAdmin.from("questions").insert(rows);
-      if (error) throw new Error(error.message);
-    }
-
-    return { inserted: rows.length, skipped: data.rows.length - rows.length, created: toCreate.length };
+    const { bulkImportRecords } = await import("@/backend/content.server");
+    return bulkImportRecords({
+      rows: data.rows,
+      newCategories: data.newCategories,
+    });
   });
 

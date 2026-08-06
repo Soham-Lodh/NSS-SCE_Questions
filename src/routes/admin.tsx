@@ -3,13 +3,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Loader2, LogOut, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import {
   adminLogin,
   adminVerify,
   deleteAll,
   deleteCategory,
   deleteQuestion,
+  loadAdminData,
   saveCategory,
   saveQuestion,
 } from "@/lib/admin.functions";
@@ -52,6 +52,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { Category, Question } from "@/frontend/types";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
@@ -71,14 +72,6 @@ export const Route = createFileRoute("/admin")({
 });
 
 const TOKEN_KEY = "nss_admin_token";
-
-type Category = { id: string; category_name: string; questions_to_display: number };
-type Question = {
-  id: string;
-  question_text: string;
-  answer_text: string;
-  category_id: string;
-};
 
 function AdminPage() {
   const [token, setToken] = useState<string | null>(null);
@@ -198,24 +191,20 @@ function Panel({ token, onLogout }: { token: string; onLogout: () => void }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
+  const loadAdmin = useServerFn(loadAdminData);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [c, q] = await Promise.all([
-      supabase
-        .from("categories")
-        .select("id, category_name, questions_to_display")
-        .order("category_name"),
-      supabase
-        .from("questions")
-        .select("id, question_text, answer_text, category_id")
-        .order("created_at", { ascending: false }),
-    ]);
-    if (c.error || q.error) toast.error("Failed to load data");
-    setCategories(c.data ?? []);
-    setQuestions(q.data ?? []);
-    setLoading(false);
-  }, []);
+    try {
+      const data = await loadAdmin({ data: { token } });
+      setCategories(data.categories ?? []);
+      setQuestions(data.questions ?? []);
+    } catch {
+      toast.error("Failed to load data");
+    } finally {
+      setLoading(false);
+    }
+  }, [loadAdmin, token]);
 
   useEffect(() => {
     void load();
