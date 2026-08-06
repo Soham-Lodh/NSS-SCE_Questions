@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   adminLogin,
   adminVerify,
+  deleteAll,
   deleteCategory,
   deleteQuestion,
   saveCategory,
