@@ -98,6 +98,27 @@ export const deleteQuestion = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const deleteAll = createServerFn({ method: "POST" })
+  .inputValidator((data) =>
+    tokenSchema.extend({ scope: z.enum(["questions", "everything"]) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { assertAdmin } = await import("./admin.server");
+    await assertAdmin(data.token);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const qErr = (
+      await supabaseAdmin.from("questions").delete().not("id", "is", null)
+    ).error;
+    if (qErr) throw new Error(qErr.message);
+    if (data.scope === "everything") {
+      const cErr = (
+        await supabaseAdmin.from("categories").delete().not("id", "is", null)
+      ).error;
+      if (cErr) throw new Error(cErr.message);
+    }
+    return { ok: true };
+  });
+
 export const bulkImport = createServerFn({ method: "POST" })
   .inputValidator((data) =>
     z
