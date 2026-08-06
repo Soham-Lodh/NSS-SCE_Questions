@@ -256,10 +256,74 @@ function Panel({ token, onLogout }: { token: string; onLogout: () => void }) {
             </TabsContent>
           </Tabs>
         )}
+        <DangerZone token={token} reload={load} />
       </main>
     </div>
   );
 }
+
+function DangerZone({ token, reload }: { token: string; reload: () => Promise<void> }) {
+  const wipe = useServerFn(deleteAll);
+  const [scope, setScope] = useState<"questions" | "everything" | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirm() {
+    if (!scope) return;
+    setBusy(true);
+    try {
+      await wipe({ data: { token, scope } });
+      toast.success(scope === "questions" ? "All questions deleted" : "All data deleted");
+      await reload();
+    } catch {
+      toast.error("Failed to delete");
+    } finally {
+      setBusy(false);
+      setScope(null);
+    }
+  }
+
+  return (
+    <div className="mt-12 rounded-xl border border-destructive/40 bg-destructive/5 p-5">
+      <h2 className="font-display text-sm uppercase tracking-[0.18em] text-destructive">
+        Danger zone
+      </h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Bulk deletion cannot be undone.
+      </p>
+      <div className="mt-4 flex flex-wrap gap-3">
+        <Button variant="outline" onClick={() => setScope("questions")}>
+          <Trash2 className="mr-2 size-4" /> Delete all questions
+        </Button>
+        <Button variant="destructive" onClick={() => setScope("everything")}>
+          <Trash2 className="mr-2 size-4" /> Delete all questions & categories
+        </Button>
+      </div>
+
+      <AlertDialog open={!!scope} onOpenChange={(o) => !o && setScope(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {scope === "everything"
+                ? "Delete every question and category?"
+                : "Delete every question?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes the data and cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={confirm} disabled={busy}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+
 
 function CategoriesTab({
   token,
