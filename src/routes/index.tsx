@@ -4,7 +4,6 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   ChevronRight,
   Clock3,
-  Layers3,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -50,17 +49,15 @@ export const Route = createFileRoute("/")({
 
 const DEFAULT_TIMER_SECONDS = 150;
 const MIN_TIMER_SECONDS = 15;
+const STORAGE_KEY = "nss-sce-panelist-board-state:v2";
 
-function shuffle<T>(input: T[]): T[] {
-  const arr = [...input];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const value = arr[i];
-    arr[i] = arr[j] as T;
-    arr[j] = value;
-  }
-  return arr;
-}
+type PersistedBoardState = {
+  timerSeconds: number;
+  timerDraft: string;
+  roundKey: number;
+  sessions: SessionMap;
+  activeCategoryId: string | null;
+};
 
 function fmt(seconds: number) {
   const safe = Math.max(0, Math.floor(seconds));
@@ -69,16 +66,87 @@ function fmt(seconds: number) {
   return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
+function hashString(input: string) {
+  let hash = 2166136261;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function seededRandom(seed: string) {
+  let value = hashString(seed) || 1;
+
+  return () => {
+    value = Math.imul(1664525, value) + 1013904223;
+    return ((value >>> 0) % 1000000000) / 1000000000;
+  };
+}
+
+function seededShuffle<T>(input: T[], seed: string): T[] {
+  const arr = [...input];
+  const random = seededRandom(seed);
+
+  for (let index = arr.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    const value = arr[index];
+    arr[index] = arr[swapIndex] as T;
+    arr[swapIndex] = value;
+  }
+
+  return arr;
+}
+
+function groupQuestionsByCategory(questions: Question[]) {
+  const grouped = new Map<string, Question[]>();
+  for (const question of questions) {
+    const current = grouped.get(question.category_id);
+    if (current) {
+      current.push(question);
+      continue;
+    }
+    grouped.set(question.category_id, [question]);
+  }
+  return grouped;
+}
+
+function readPersistedState(): Partial<PersistedBoardState> | null {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as Partial<PersistedBoardState>;
+    return {
+      timerSeconds: typeof parsed.timerSeconds === "number" ? parsed.timerSeconds : undefined,
+      timerDraft: typeof parsed.timerDraft === "string" ? parsed.timerDraft : undefined,
+      roundKey: typeof parsed.roundKey === "number" ? parsed.roundKey : undefined,
+      sessions: parsed.sessions && typeof parsed.sessions === "object" ? parsed.sessions : {},
+      activeCategoryId:
+        typeof parsed.activeCategoryId === "string" || parsed.activeCategoryId === null
+          ? parsed.activeCategoryId
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedState(state: PersistedBoardState) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
 function buildDecks(
   categories: Category[],
-  questions: Question[],
+  questionsByCategory: Map<string, Question[]>,
   reshuffleSeed: number,
 ): CategoryDeck[] {
-  void reshuffleSeed;
-
   return categories
     .map((category) => {
-      const pool = questions.filter((question) => question.category_id === category.id);
+      const pool = questionsByCategory.get(category.id) ?? [];
       if (!pool.length) return null;
 
       const take = Math.min(category.questions_to_display, pool.length);
@@ -87,7 +155,7 @@ function buildDecks(
       return {
         categoryId: category.id,
         categoryName: category.category_name,
-        questions: shuffle(pool).slice(0, take),
+        questions: seededShuffle(pool, `${reshuffleSeed}:${category.id}:${take}`).slice(0, take),
       };
     })
     .filter((deck): deck is CategoryDeck => Boolean(deck));
@@ -105,19 +173,45 @@ function startSession(nowMs: number): Session {
   };
 }
 
+function sanitizeSessionMap(sessions: SessionMap, decks: CategoryDeck[]): SessionMap {
+  const next: SessionMap = {};
+
+  for (const deck of decks) {
+    const session = sessions[deck.categoryId];
+    if (!session) continue;
+
+    next[deck.categoryId] = {
+      index: Math.min(Math.max(session.index, 0), Math.max(0, deck.questions.length - 1)),
+      elapsedMs: Math.max(0, session.elapsedMs || 0),
+      runningSince:
+        typeof session.runningSince === "number" && Number.isFinite(session.runningSince)
+          ? session.runningSince
+          : null,
+    };
+  }
+
+  return next;
+}
+
 function Index() {
   const fetchBoardData = useServerFn(getBoardData);
+  const initialState = useMemo(() => readPersistedState(), []);
   const [categories, setCategories] = useState<Category[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [roundKey, setRoundKey] = useState(0);
-  const [sessions, setSessions] = useState<SessionMap>({});
-  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
-  const [timerSeconds, setTimerSeconds] = useState(DEFAULT_TIMER_SECONDS);
-  const [timerDraft, setTimerDraft] = useState(String(DEFAULT_TIMER_SECONDS));
+  const [roundKey, setRoundKey] = useState(() => initialState?.roundKey ?? 0);
+  const [sessions, setSessions] = useState<SessionMap>(() => initialState?.sessions ?? {});
+  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(
+    () => initialState?.activeCategoryId ?? null,
+  );
+  const [timerSeconds, setTimerSeconds] = useState(
+    () => initialState?.timerSeconds ?? DEFAULT_TIMER_SECONDS,
+  );
+  const [timerDraft, setTimerDraft] = useState(
+    () => initialState?.timerDraft ?? String(DEFAULT_TIMER_SECONDS),
+  );
   const [now, setNow] = useState(() => Date.now());
-  const [finished, setFinished] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -145,9 +239,10 @@ function Index() {
     return () => window.clearInterval(id);
   }, []);
 
+  const questionGroups = useMemo(() => groupQuestionsByCategory(questions), [questions]);
   const decks = useMemo(
-    () => buildDecks(categories, questions, roundKey),
-    [categories, questions, roundKey],
+    () => buildDecks(categories, questionGroups, roundKey),
+    [categories, questionGroups, roundKey],
   );
   const deckMap = useMemo(
     () => new Map(decks.map((deck) => [deck.categoryId, deck] as const)),
@@ -158,32 +253,62 @@ function Index() {
   const activeSession = activeCategoryId ? sessions[activeCategoryId] : undefined;
   const currentIndex = activeSession?.index ?? 0;
   const currentQuestion = activeDeck?.questions[currentIndex] ?? null;
-  const currentCategoryPosition = activeDeck
-    ? decks.findIndex((deck) => deck.categoryId === activeDeck.categoryId)
-    : -1;
   const remainingMs =
-    currentQuestion && activeSession ? Math.max(0, timerSeconds * 1000 - getSessionElapsed(activeSession, now)) : 0;
+    currentQuestion && activeSession
+      ? Math.max(0, timerSeconds * 1000 - getSessionElapsed(activeSession, now))
+      : 0;
   const remainingSeconds = currentQuestion ? Math.max(0, Math.ceil(remainingMs / 1000)) : 0;
   const progressPct = currentQuestion
     ? Math.max(0, Math.min(100, (remainingMs / (timerSeconds * 1000)) * 100))
     : 0;
+  const activeCategoryIndex = activeDeck
+    ? decks.findIndex((deck) => deck.categoryId === activeDeck.categoryId)
+    : -1;
+  const remainingQuestionsInRound = decks.reduce((total, deck) => {
+    const session = sessions[deck.categoryId];
+    if (!session) {
+      return total + deck.questions.length;
+    }
+
+    return total + Math.max(0, deck.questions.length - (session.index + 1));
+  }, 0);
+  const roundComplete = decks.length > 0 && remainingQuestionsInRound === 0 && remainingSeconds === 0;
 
   useEffect(() => {
     if (!decks.length) {
       setSessions({});
       setActiveCategoryId(null);
-      setFinished(false);
       return;
     }
 
-    const firstCategoryId = decks[0].categoryId;
     const nowMs = Date.now();
-    setSessions({
-      [firstCategoryId]: startSession(nowMs),
+    setSessions((current) => {
+      const sanitized = sanitizeSessionMap(current, decks);
+      const preferredCategoryId =
+        activeCategoryId && deckMap.has(activeCategoryId) ? activeCategoryId : decks[0].categoryId;
+
+      if (!sanitized[preferredCategoryId]) {
+        sanitized[preferredCategoryId] = startSession(nowMs);
+      }
+
+      return sanitized;
     });
-    setActiveCategoryId(firstCategoryId);
-    setFinished(false);
-  }, [decks]);
+
+    setActiveCategoryId((current) => {
+      if (current && deckMap.has(current)) return current;
+      return decks[0].categoryId;
+    });
+  }, [activeCategoryId, deckMap, decks]);
+
+  useEffect(() => {
+    writePersistedState({
+      timerSeconds,
+      timerDraft,
+      roundKey,
+      sessions,
+      activeCategoryId,
+    });
+  }, [activeCategoryId, roundKey, sessions, timerDraft, timerSeconds]);
 
   const findNextAvailableDeck = useCallback(
     (fromCategoryId: string, currentSessions: SessionMap) => {
@@ -193,8 +318,14 @@ function Index() {
       for (let offset = 1; offset <= decks.length; offset += 1) {
         const deck = decks[(startIndex + offset) % decks.length];
         const session = currentSessions[deck.categoryId];
-        if (!session) return deck;
-        if (session.index + 1 < deck.questions.length) return deck;
+
+        if (!session) {
+          return deck;
+        }
+
+        if (session.index + 1 < deck.questions.length) {
+          return deck;
+        }
       }
 
       return null;
@@ -202,13 +333,19 @@ function Index() {
     [decks],
   );
 
+  const refreshRound = useCallback(() => {
+    setSessions({});
+    setActiveCategoryId(null);
+    setRoundKey((value) => value + 1);
+    void load();
+  }, [load]);
+
   const activateCategory = useCallback(
     (categoryId: string) => {
       const deck = deckMap.get(categoryId);
       if (!deck) return;
 
       const nowMs = Date.now();
-      setFinished(false);
       setSessions((current) => {
         const next = { ...current };
         if (activeCategoryId && activeCategoryId !== categoryId) {
@@ -240,12 +377,11 @@ function Index() {
     const activeDeckIndex = decks.findIndex((deck) => deck.categoryId === activeCategoryId);
     if (activeDeckIndex === -1) return;
 
-    const activeDeck = decks[activeDeckIndex];
+    const activeDeckNow = decks[activeDeckIndex];
     const nowMs = Date.now();
     const activeSessionNow = sessions[activeCategoryId] ?? startSession(nowMs);
 
-    if (activeSessionNow.index + 1 < activeDeck.questions.length) {
-      setFinished(false);
+    if (activeSessionNow.index + 1 < activeDeckNow.questions.length) {
       setSessions((current) => ({
         ...current,
         [activeCategoryId]: {
@@ -258,16 +394,13 @@ function Index() {
     }
 
     const nextDeck = findNextAvailableDeck(activeCategoryId, sessions);
-    if (!nextDeck) {
-      setFinished(true);
-      return;
-    }
+    if (!nextDeck) return;
 
     activateCategory(nextDeck.categoryId);
   }, [activateCategory, activeCategoryId, decks, findNextAvailableDeck, sessions]);
 
   useEffect(() => {
-    if (loading || finished || !currentQuestion || !activeSession) return;
+    if (loading || !currentQuestion || !activeSession) return;
     if (remainingSeconds > 0) return;
 
     const timeout = window.setTimeout(() => {
@@ -275,21 +408,17 @@ function Index() {
     }, 0);
 
     return () => window.clearTimeout(timeout);
-  }, [activeSession, advanceCurrentQuestion, currentQuestion, finished, loading, remainingSeconds]);
+  }, [activeSession, advanceCurrentQuestion, currentQuestion, loading, remainingSeconds]);
 
   useEffect(() => {
-    if (!decks.length) return;
+    if (!roundComplete || loading) return;
 
-    const allExhausted = decks.every((deck) => {
-      const session = sessions[deck.categoryId];
-      if (!session) return false;
-      return session.index >= deck.questions.length - 1;
-    });
+    const timeout = window.setTimeout(() => {
+      refreshRound();
+    }, 250);
 
-    if (allExhausted && currentQuestion && remainingSeconds === 0) {
-      setFinished(true);
-    }
-  }, [currentQuestion, decks, remainingSeconds, sessions]);
+    return () => window.clearTimeout(timeout);
+  }, [loading, refreshRound, roundComplete]);
 
   function commitTimer(nextValue = timerDraft) {
     const parsed = Number(nextValue);
@@ -309,17 +438,13 @@ function Index() {
     setTimerDraft(String(next));
   }
 
-  function regenerateRound() {
-    setRoundKey((value) => value + 1);
-  }
-
   const categoryCount = decks.length;
   const questionCount = activeDeck?.questions.length ?? 0;
   const activeCategoryLabel = activeDeck?.categoryName ?? "No category selected";
   const activeQuestionLabel =
     currentQuestion && questionCount > 0 ? `${currentIndex + 1} of ${questionCount}` : "0 of 0";
   const categoryLabel =
-    currentCategoryPosition >= 0 ? `${currentCategoryPosition + 1} of ${categoryCount}` : "0 of 0";
+    activeCategoryIndex >= 0 ? `${activeCategoryIndex + 1} of ${categoryCount}` : "0 of 0";
 
   return (
     <div className="question-board">
@@ -339,7 +464,7 @@ function Index() {
               </p>
               <h1 className="question-board__title">Question board</h1>
               <p className="question-board__subtitle">
-                Category switching with paused timers, revisits, and a configurable live timer.
+                Compact category switching, persisted timer state, and a cleaner panelist flow.
               </p>
             </div>
           </div>
@@ -365,70 +490,54 @@ function Index() {
 
         <main className="question-board__layout">
           <aside className="question-board__rail">
-            <section className="question-board__panel question-board__panel--categories">
+            <section className="question-board__panel question-board__panel--selector">
               <div className="question-board__panel-head">
                 <div>
-                  <p className="question-board__kicker">Pick a category</p>
-                  <h2>Move across the deck</h2>
+                  <p className="question-board__kicker">Category selector</p>
+                  <h2>Jump anywhere without losing your timer</h2>
                 </div>
-                <Layers3 className="question-board__panel-icon" />
+                <Sparkles className="question-board__panel-icon" />
               </div>
 
-              {loading ? (
-                <div className="question-board__stack">
-                  {[0, 1, 2].map((item) => (
-                    <Skeleton key={item} className="h-16 w-full rounded-2xl" />
-                  ))}
-                </div>
-              ) : decks.length ? (
-                <div className="question-board__categories">
-                  {decks.map((deck, index) => {
-                    const session = sessions[deck.categoryId];
-                    const currentPosition = session?.index ?? 0;
-                    const isActive = deck.categoryId === activeCategoryId;
-                    const timeLeft =
-                      isActive && currentQuestion
-                        ? fmt(remainingSeconds)
-                        : session
-                          ? fmt(
-                              Math.max(
-                                0,
-                                timerSeconds - Math.floor(getSessionElapsed(session, now) / 1000),
-                              ),
-                            )
-                          : fmt(timerSeconds);
+              <div className="question-board__selector-row">
+                {loading ? (
+                  <Skeleton className="h-12 w-full rounded-2xl" />
+                ) : decks.length ? (
+                  <div className="question-board__selector-wrap">
+                    <label htmlFor="category-select" className="question-board__selector-label">
+                      Active category
+                    </label>
+                    <select
+                      id="category-select"
+                      className="question-board__select"
+                      value={activeCategoryId ?? ""}
+                      onChange={(event) => activateCategory(event.target.value)}
+                    >
+                      {decks.map((deck) => (
+                        <option key={deck.categoryId} value={deck.categoryId}>
+                          {deck.categoryName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <p className="question-board__empty-copy">
+                    No categories are ready yet. Add categories and questions in MongoDB, then come
+                    back here.
+                  </p>
+                )}
 
-                    return (
-                      <button
-                        key={deck.categoryId}
-                        type="button"
-                        className={`question-board__category ${isActive ? "question-board__category--active" : ""}`}
-                        onClick={() => activateCategory(deck.categoryId)}
-                      >
-                        <span className="question-board__category-index">
-                          {String(index + 1).padStart(2, "0")}
-                        </span>
-                        <span className="question-board__category-copy">
-                          <strong>{deck.categoryName}</strong>
-                          <span>
-                            Question {Math.min(currentPosition + 1, deck.questions.length)} of{" "}
-                            {deck.questions.length}
-                          </span>
-                        </span>
-                        <span className="question-board__category-chip">
-                          <Clock3 className="question-board__category-chip-icon" />
-                          {timeLeft}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="question-board__mini-stats">
+                  <div className="question-board__mini-stat">
+                    <span>Active question</span>
+                    <strong>{activeQuestionLabel}</strong>
+                  </div>
+                  <div className="question-board__mini-stat">
+                    <span>Countdown</span>
+                    <strong>{currentQuestion ? fmt(remainingSeconds) : "0:00"}</strong>
+                  </div>
                 </div>
-              ) : (
-                <p className="question-board__empty-copy">
-                  No categories are ready yet. Add categories and questions in MongoDB, then come
-                  back here.
-                </p>
-              )}
+              </div>
             </section>
 
             <section className="question-board__panel question-board__panel--timer">
@@ -456,6 +565,17 @@ function Index() {
                   disabled={loading}
                 >
                   +30s
+                </Button>
+                <Button
+                  variant="outline"
+                  type="button"
+                  onClick={() => {
+                    setTimerSeconds(DEFAULT_TIMER_SECONDS);
+                    setTimerDraft(String(DEFAULT_TIMER_SECONDS));
+                  }}
+                  disabled={loading}
+                >
+                  Reset 2m 30s
                 </Button>
               </div>
 
@@ -523,7 +643,7 @@ function Index() {
               </div>
             )}
 
-            {!loading && !error && decks.length > 0 && currentQuestion && !finished && (
+            {!loading && !error && decks.length > 0 && currentQuestion && !roundComplete && (
               <article className="question-board__card">
                 <div className="question-board__card-head">
                   <div className="question-board__card-head-copy">
@@ -555,25 +675,33 @@ function Index() {
                   </div>
                 </div>
 
-                <h3 className="question-board__question">{currentQuestion.question_text}</h3>
+                <div className="question-board__story">
+                  <section className="question-board__question-panel">
+                    <p className="question-board__panel-copy-label">Question</p>
+                    <h3 className="question-board__question">{currentQuestion.question_text}</h3>
+                  </section>
 
-                <section className="question-board__answer">
-                  <div className="question-board__answer-head">
-                    <span className="question-board__answer-label">Answer</span>
-                    <span className="question-board__answer-subtitle">
-                      Visible for the panel without hiding the response
-                    </span>
-                  </div>
-                  <p className="question-board__answer-text">{currentQuestion.answer_text}</p>
-                </section>
+                  <section className="question-board__answer">
+                    <div className="question-board__answer-head">
+                      <span className="question-board__answer-label">Answer</span>
+                      <span className="question-board__answer-subtitle">
+                        Visible for the panel without hiding the response
+                      </span>
+                    </div>
+                    <p className="question-board__answer-text">{currentQuestion.answer_text}</p>
+                  </section>
+                </div>
               </article>
             )}
 
-            {!loading && !error && decks.length > 0 && finished && (
+            {!loading && !error && decks.length > 0 && roundComplete && (
               <div className="question-board__notice question-board__notice--finished">
                 <p className="question-board__kicker">Round complete</p>
-                <h2>All active questions in this round have been visited.</h2>
-                <p>Generate a new round to reshuffle the decks and continue the panel flow.</p>
+                <h2>All questions in this round have been completed.</h2>
+                <p>
+                  Preparing the next shuffled set now. Your timer preferences stay exactly as they
+                  are.
+                </p>
               </div>
             )}
           </section>
@@ -592,14 +720,14 @@ function Index() {
               type="button"
               variant="outline"
               onClick={advanceCurrentQuestion}
-              disabled={loading || !decks.length || finished}
+              disabled={loading || !decks.length}
             >
               Next question
               <ChevronRight className="question-board__button-icon" />
             </Button>
             <Button
               type="button"
-              onClick={regenerateRound}
+              onClick={refreshRound}
               disabled={loading || !decks.length}
               className="question-board__primary-button"
             >
@@ -608,7 +736,7 @@ function Index() {
               ) : (
                 <RefreshCw className="question-board__button-icon" />
               )}
-              New round
+              Load new set
             </Button>
           </div>
         </div>
